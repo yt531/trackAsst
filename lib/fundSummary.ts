@@ -66,3 +66,14 @@ export function summarizeFund(
     memberStats
   };
 }
+
+// 帳本明細的收入／支出合計。收入與儀表板用同一個標準：待審、被退回、已取消的不算。
+export function sumLedgerTotals(transactions: Transaction[]): { income: number; expense: number } {
+  let income = 0;
+  let expense = 0;
+  transactions.forEach(tx => {
+    if (tx.type === 'income' && isIncomeCounted(tx.approvalStatus)) income += tx.baseAmount || tx.amount;
+    if (tx.type === 'expense') expense += tx.baseAmount || tx.amount;
+  });
+  return { income, expense };
+}

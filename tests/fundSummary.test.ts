@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeFund } from '../lib/fundSummary.ts';
+import { summarizeFund, sumLedgerTotals } from '../lib/fundSummary.ts';
 import type { Transaction } from '../types';
 
 // 用最小的假交易組出情境，只填計算會用到的欄位。
@@ -82,4 +82,25 @@ test('已繳只統計所選收款期數', () => {
     'C2',
   );
   assert.equal(r.memberStats.A, 70);
+});
+
+// WHY：帳本明細的收入合計曾把還沒核准或被退回的繳款也算進去，和儀表板的可用公積金對不起來。
+test('帳本明細：待審、被退回、已取消的繳款不算進收入合計', () => {
+  const r = sumLedgerTotals([
+    tx({ amount: 200, approvalStatus: 'approved' }),
+    tx({ amount: 30, approvalStatus: 'pending' }),
+    tx({ amount: 49.99, approvalStatus: 'rejected' }),
+    tx({ amount: 70, approvalStatus: 'cancelled' }),
+    tx({ type: 'expense', amount: 80 }),
+  ]);
+  assert.deepEqual(r, { income: 200, expense: 80 });
+});
+
+test('帳本明細：分帳帳本沒有審核狀態的交易照常計入，並優先用 baseAmount', () => {
+  const r = sumLedgerTotals([tx({ amount: 10, baseAmount: 310 }), tx({ type: 'expense', amount: 5, baseAmount: 155 })]);
+  assert.deepEqual(r, { income: 310, expense: 155 });
+});
+
+test('帳本明細：申請刪除、還沒審核通過的繳款仍計入', () => {
+  assert.equal(sumLedgerTotals([tx({ amount: 200, approvalStatus: 'pending_delete' })]).income, 200);
 });

@@ -18,6 +18,7 @@ import { startOfYear, endOfYear, addYears, subYears } from 'date-fns';
 import { getLedgerMembers } from '@/lib/ledger';
 import { deleteTransaction } from '@/lib/transactions';
 import { showToast } from '@/lib/toast';
+import { sumLedgerTotals } from '@/lib/fundSummary';
 
 function LedgerTransactionsList() {
   const { user } = useAuth();
@@ -36,7 +37,6 @@ function LedgerTransactionsList() {
   const [filterMode, setFilterMode] = useState<'month' | 'day' | 'year'>(initialFilterMode);
   const [filterDate, setFilterDate] = useState<Date>(initialDateStr ? new Date(initialDateStr) : new Date());
   const [filterCategoryId, setFilterCategoryId] = useState<string | null>(initialCategoryId);
-  const [totals, setTotals] = useState({ income: 0, expense: 0 });
 
   const loadData = async () => {
     if (!user || !activeLedgerId) return;
@@ -82,14 +82,6 @@ function LedgerTransactionsList() {
       const snapshot = await getDocs(q);
       const txs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
 
-      let inc = 0;
-      let exp = 0;
-      txs.forEach(t => {
-        if (t.type === 'income') inc += t.baseAmount || t.amount;
-        if (t.type === 'expense') exp += t.baseAmount || t.amount;
-      });
-
-      setTotals({ income: inc, expense: exp });
       setTransactions(txs);
     } catch (e) {
       console.error(e);
@@ -122,10 +114,6 @@ function LedgerTransactionsList() {
     
     try {
       await deleteTransaction(user.uid, tx.id, true, activeLedgerId, tx);
-      setTotals(prev => ({
-        income: prev.income - (tx.type === 'income' && tx.approvalStatus === 'approved' ? (tx.baseAmount || tx.amount) : 0),
-        expense: prev.expense - (tx.type === 'expense' && tx.approvalStatus === 'approved' ? (tx.baseAmount || tx.amount) : 0),
-      }));
       if (tx.approvalStatus === 'approved') {
         setTransactions(transactions.map(t => t.id === tx.id ? { ...t, approvalStatus: 'pending_delete' } : t));
       } else if (tx.approvalStatus === 'pending') {
@@ -145,6 +133,8 @@ function LedgerTransactionsList() {
   const handleNext = () => {
     setFilterDate(prev => filterMode === 'year' ? addYears(prev, 1) : filterMode === 'month' ? addMonths(prev, 1) : addDays(prev, 1));
   };
+
+  const totals = sumLedgerTotals(transactions);
 
   const grouped = transactions.reduce((acc, tx) => {
     const d = format(new Date(tx.date), 'yyyy-MM-dd');
