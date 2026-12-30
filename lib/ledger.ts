@@ -12,7 +12,7 @@ import {
   deleteField,
 } from 'firebase/firestore';
 import { withoutUndefined } from './firestore-data';
-import { remainingToPay, exceedsRemaining } from './collectionBalance';
+import { remainingToPay, exceedsRemaining, planOverflow } from './collectionBalance';
 import type {
   Ledger,
   LedgerMember,
@@ -358,59 +358,38 @@ export const recalculateCollection = async (
   const txSnap = await getDocs(txQuery);
   const txs = txSnap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
   
-  // 3. Group by user
-  const userPaidAmount: Record<string, number> = {};
-  const userTxs: Record<string, Transaction[]> = {};
-  txs.forEach(tx => {
-    if (tx.approvalStatus === 'approved' || !tx.approvalStatus) { // only count approved/valid ones
-      userPaidAmount[tx.userId] = (userPaidAmount[tx.userId] || 0) + tx.amount;
-      if (!userTxs[tx.userId]) userTxs[tx.userId] = [];
-      userTxs[tx.userId].push(tx);
-    }
-  });
-
   const overflowResults: { userId: string; overflow: number }[] = [];
   const batch = writeBatch(db);
 
-  // 4. Process overflow
-  for (const userId of Object.keys(userPaidAmount)) {
-    const paid = userPaidAmount[userId];
-    if (paid > newTargetAmount) {
-      const overflow = paid - newTargetAmount;
-      overflowResults.push({ userId, overflow });
-      
-      // Reduce transaction amount (take the most recent one for simplicity)
-      const userTxList = userTxs[userId].sort((a, b) => b.date - a.date);
-      let remainingOverflow = overflow;
-      for (const tx of userTxList) {
-        if (remainingOverflow <= 0) break;
-        const deduct = Math.min(tx.amount, remainingOverflow);
-        const txRef = doc(db, 'ledgers', ledgerId, 'transactions', tx.id);
-        batch.update(txRef, { amount: tx.amount - deduct });
-        remainingOverflow -= deduct;
-      }
+  // 3. Process overflow（依繳款人計算，見 planOverflow）
+  for (const { payerId: userId, overflow, adjustments } of planOverflow(txs, newTargetAmount)) {
+    overflowResults.push({ userId, overflow });
 
-      // Add to member balance
-      const memberRef = doc(db, 'ledgers', ledgerId, 'members', userId);
-      const memberDoc = await getDoc(memberRef);
-      if (memberDoc.exists()) {
-        const memberData = memberDoc.data() as LedgerMember;
-        batch.update(memberRef, { balance: (memberData.balance || 0) + overflow });
-      }
+    adjustments.forEach(({ txId, amount }) => {
+      // 帳本明細的合計優先用 baseAmount，兩個要一起調低（公積金繳款匯率固定為 1）
+      batch.update(doc(db, 'ledgers', ledgerId, 'transactions', txId), { amount, baseAmount: amount });
+    });
 
-      // Create Balance Log
-      const logRef = doc(collection(db, 'ledgers', ledgerId, 'balanceLogs'));
-      batch.set(logRef, {
-        id: logRef.id,
-        ledgerId,
-        userId,
-        amount: overflow,
-        type: 'overpayment_add',
-        note,
-        createdAt: Date.now(),
-        createdBy: adminUserId
-      } as MemberBalanceLog);
+    // Add to member balance
+    const memberRef = doc(db, 'ledgers', ledgerId, 'members', userId);
+    const memberDoc = await getDoc(memberRef);
+    if (memberDoc.exists()) {
+      const memberData = memberDoc.data() as LedgerMember;
+      batch.update(memberRef, { balance: (memberData.balance || 0) + overflow });
     }
+
+    // Create Balance Log
+    const logRef = doc(collection(db, 'ledgers', ledgerId, 'balanceLogs'));
+    batch.set(logRef, {
+      id: logRef.id,
+      ledgerId,
+      userId,
+      amount: overflow,
+      type: 'overpayment_add',
+      note,
+      createdAt: Date.now(),
+      createdBy: adminUserId
+    } as MemberBalanceLog);
   }
 
   await batch.commit();

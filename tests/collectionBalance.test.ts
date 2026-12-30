@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { paidByPayer, remainingToPay, exceedsRemaining, findOverpaid, findOverpaidWhenLowering } from '../lib/collectionBalance.ts';
+import { paidByPayer, remainingToPay, exceedsRemaining, findOverpaid, findOverpaidWhenLowering, planOverflow } from '../lib/collectionBalance.ts';
 import type { Transaction } from '../types';
 
 const tx = (t: Partial<Transaction>): Transaction => ({
@@ -81,4 +81,41 @@ test('調低到剛好等於最多的人已繳的金額是允許的（不會溢�
   const txs = [tx({ userId: 'A', amount: 120 }), tx({ userId: 'B', amount: 80 })];
   assert.equal(findOverpaidWhenLowering(txs, 'C', 200, 120), null);
   assert.deepEqual(findOverpaidWhenLowering(txs, 'C', 200, 119), { payerId: 'A', paid: 120 });
+});
+
+// WHY：重新分攤曾依「送出者」計算，管理員批次替大家繳款後，會被誤判成一個人溢繳，
+// 別人的錢因此轉進管理員的個人餘額。
+test('重新分攤：管理員批次替自己和別人各繳剛好的金額，沒有人溢繳', () => {
+  const txs = [tx({ userId: 'A', payerId: 'A', amount: 200 }), tx({ userId: 'A', payerId: 'B', amount: 200 })];
+  assert.deepEqual(planOverflow(txs, 200), []);
+});
+
+test('重新分攤：代繳的溢繳歸繳款人，且只調低他自己的繳款', () => {
+  const txs = [
+    tx({ id: 'a', userId: 'A', payerId: 'A', amount: 200, date: 9 }),
+    tx({ id: 'b', userId: 'A', payerId: 'B', amount: 250, date: 1 }),
+  ];
+  assert.deepEqual(planOverflow(txs, 200), [
+    { payerId: 'B', overflow: 50, adjustments: [{ txId: 'b', amount: 200 }] },
+  ]);
+});
+
+test('重新分攤：從最近的繳款開始調低，不夠再往前一筆', () => {
+  const txs = [tx({ id: 'old', amount: 200, date: 1 }), tx({ id: 'new', amount: 50, date: 2 })];
+  assert.deepEqual(planOverflow(txs, 200)[0].adjustments, [{ txId: 'new', amount: 0 }]);
+  assert.deepEqual(planOverflow(txs, 150)[0].adjustments, [{ txId: 'new', amount: 0 }, { txId: 'old', amount: 150 }]);
+});
+
+test('重新分攤：待審、被退回、已取消的繳款不會轉成個人餘額', () => {
+  const txs = [
+    tx({ amount: 200 }),
+    tx({ amount: 50, approvalStatus: 'pending' }),
+    tx({ amount: 50, approvalStatus: 'rejected' }),
+    tx({ amount: 50, approvalStatus: 'cancelled' }),
+  ];
+  assert.deepEqual(planOverflow(txs, 200), []);
+});
+
+test('重新分攤：除不盡造成的一分錢以內差額不算溢繳', () => {
+  assert.deepEqual(planOverflow([tx({ amount: 33.34 })], 100 / 3), []);
 });

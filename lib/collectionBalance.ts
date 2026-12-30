@@ -62,3 +62,34 @@ export function findOverpaidWhenLowering(
   if (newTarget >= currentTarget - EPSILON) return null;
   return findOverpaid(transactions, collectionId, newTarget);
 }
+
+// 重新分攤時，算出每位繳款人的溢繳，以及要從哪幾筆繳款調低（從最近的一筆開始）。
+// 只看已核准的繳款；待審的還沒成立，不能轉成個人餘額。
+// 繳款人以 payerId 為準，與已繳、尚欠的算法一致：批次繳費時不會把別人的繳款算到送出者身上。
+export function planOverflow(
+  transactions: Transaction[],
+  newTarget: number
+): { payerId: string; overflow: number; adjustments: { txId: string; amount: number }[] }[] {
+  const approvedByPayer: Record<string, Transaction[]> = {};
+  transactions.forEach(tx => {
+    if (tx.approvalStatus && tx.approvalStatus !== 'approved') return;
+    const payer = tx.payerId || tx.userId;
+    (approvedByPayer[payer] ||= []).push(tx);
+  });
+
+  return Object.entries(approvedByPayer).flatMap(([payerId, txs]) => {
+    const paid = txs.reduce((sum, tx) => sum + tx.amount, 0);
+    if (!exceedsRemaining(paid, newTarget)) return [];
+
+    const overflow = round2(paid - newTarget);
+    const adjustments: { txId: string; amount: number }[] = [];
+    let remaining = overflow;
+    for (const tx of [...txs].sort((a, b) => b.date - a.date)) {
+      if (remaining <= 0) break;
+      const deduct = Math.min(tx.amount, remaining);
+      adjustments.push({ txId: tx.id, amount: round2(tx.amount - deduct) });
+      remaining = round2(remaining - deduct);
+    }
+    return [{ payerId, overflow, adjustments }];
+  });
+}
